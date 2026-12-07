@@ -38,26 +38,41 @@ bool IMU::init(void)
 
 void IMU::calibration(void)
 {
-  unsigned short times = 100; //Sampling times / 采样次数
-  for (int i = 0; i < times; i++)
+  // Average many spaced samples while the car sits still / 小车静止时取多次间隔采样求平均
+  const unsigned short times = 500;
+  long sum = 0;
+  for (unsigned short i = 0; i < times; i++)
   {
-    gz = accelgyro.getRotationZ();
-    gzo += gz;
+    sum += accelgyro.getRotationZ();
+    delay(2);
   }
-  gzo /= times; //Calculate gyroscope offset / 计算陀螺仪偏移
+  gzo = (float)sum / times; //Calculate gyroscope offset / 计算陀螺仪偏移
+  resetYaw();
+}
+
+void IMU::resetYaw(void)
+{
+  agz = 0;
+  lastTime = micros();
 }
 
 void IMU::getEulerAngles(float *Yaw)
 {
-  unsigned long now = millis();           //Record the current time(ms) / 记录当前时间(ms)
-  dt = (now - lastTime) / 1000.0;         //Caculate the derivative time(s) / 计算微分时间(s)
-  lastTime = now;                         //Record the last sampling time(ms) / 记录最后一次采样时间(ms)
-  gz = accelgyro.getRotationZ();          //Read the raw values of the six axes / 读取六轴原始值
-  float gyroz = -(gz - gzo) / 131.0 * dt; //z-axis angular velocity / Z 轴角速度
-  if (fabs(gyroz) < 0.05)                 //Clear instant zero drift signal / 清除瞬时零漂信号
+  unsigned long now = micros();
+  dt = (now - lastTime) / 1000000.0;
+  lastTime = now;
+  // A long gap means nobody was reading (car idle), do not integrate leftover bias over it
+  if (dt > 0.1)
   {
-    gyroz = 0.00;
+    dt = 0.1;
   }
-  agz += gyroz; //z-axis angular velocity integral / Z 轴角速度积分
+  gz = accelgyro.getRotationZ();
+  float rate = -(gz - gzo) / 131.0; // z-axis angular velocity (deg/s) / Z 轴角速度
+  // Deadband on the rate, not the per-sample angle, so slow veering is still seen
+  if (fabs(rate) < GYRO_DEADBAND_DPS)
+  {
+    rate = 0.0;
+  }
+  agz += rate * dt;
   *Yaw = agz;
 }

@@ -23,11 +23,19 @@ public:
      */
     void getEulerAngles(float *Yaw);
 
+    /**
+     * @brief Zero the yaw and restart the integration clock
+     */
+    void resetYaw();
+
+    // rotation slower than this (deg/s) counts as noise
+    static constexpr float GYRO_DEADBAND_DPS = 0.5;
+
 public:
     int16_t gz;
-    unsigned long now, lastTime = 0;
+    unsigned long lastTime = 0; // micros()
     float dt;      // Derivative time / 微分时间
     float agz = 0; // Angle variable / 角度变量
-    long gzo = 0;  // Gyro offset / 陀螺仪偏移
+    float gzo = 0; // Gyro offset / 陀螺仪偏移
 };
 

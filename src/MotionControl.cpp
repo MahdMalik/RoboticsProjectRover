@@ -89,7 +89,9 @@ void MotionControl::SmartRobotCarMotionControl(CarDirection direction,uint8_t sp
  */
 void MotionControl::UpdateTargetYAW(){
     AppMPU6050.getEulerAngles(&TargetYaw);
+    TargetYaw = fmod(TargetYaw + 360.0, 360.0); // same 0-360 range as the PID loop
     LinerMove_integral = 0;
+    LinerMove_previous_error = 0;
 }
 
 /**

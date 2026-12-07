@@ -29,6 +29,8 @@ MotionControl motionControl(AppMotor, AppMPU6050, AppULTRASONIC, AppServo, AppIT
 
 SerialComm serial;
 
+static bool imuOk = false;
+
 // ========== Global Instance / 全局实例 ==========
 ApplicationFunctionSet applicationFunctionSet;
 
@@ -49,8 +51,10 @@ void ApplicationFunctionSet::init(unsigned long baudRate) {
     // Initialize MPU6050 sensor / 初始化 MPU6050 传感器
     if (AppMPU6050.init()) {
         //Serial.println("MPU6050 initialization failed!");
+        imuOk = false;
     } else {
         AppMPU6050.calibration();
+        imuOk = true;
     }
     
     // Initialize motor state / 初始化电机状态
@@ -77,13 +81,17 @@ const unsigned long MAX_RUN_MS = 5000;
 const unsigned long LOAD_TIMEOUT_MS = 200;
 const uint8_t MAX_STEPS = 8;
 const float TURN_COAST_DEG = 2.0;
+// multiply gyro degrees by this to get real degrees. To tune: command a 180 turn, measure the
+// real angle on the floor, then new scale = old scale * real angle / TURN_MEASURED value
+const float GYRO_TURN_SCALE = 1.0;
 
 const uint8_t FAIL_BAD_BATCH = 1;
 const uint8_t FAIL_LOAD_TIMEOUT = 2;
 const uint8_t FAIL_SAFETY_STOP = 3;
 
 // ---- gyro hooks ----
-// Stubs for now, so every turn is timed. Fill in later with AppMPU6050.getEulerAngles().
+// Turns end on gyro degrees (time is only a cap), straight moves hold heading with the PID.
+// The IMU sits rotated in the horizontal plane, which is fine: only its Z axis is used.
 static bool gyroTried = false;
 static bool gyroReady = false;
 static bool turnTracking = false;
@@ -92,11 +100,19 @@ static float turnAccumDeg = 0;
 static void gyroInit()
 {
     gyroTried = true;
-    gyroReady = false;
+    gyroReady = imuOk;
 }
 
+// turns are at most 180 so the size of the net yaw change is the amount turned
 static void gyroTick()
 {
+    if (!turnTracking)
+    {
+        return;
+    }
+    float yaw;
+    AppMPU6050.getEulerAngles(&yaw);
+    turnAccumDeg = fabs(yaw) * GYRO_TURN_SCALE;
 }
 
 // ---- plan queue and motion ----
@@ -123,6 +139,8 @@ static bool motionBounded = false;
 static bool motionIsTurn = false;
 static uint8_t motionCommand = 0;
 static uint8_t motionAmount = 0;
+static CarDirection motionDirection = CarDirection::Stop;
+static uint8_t motionSpeed = 0;
 static unsigned long motionEndMs = 0;
 
 static bool partialOpen = false;
@@ -196,7 +214,18 @@ static void beginMove(uint8_t command, uint8_t amount, bool isPlanStep)
         isTurn = true;
     }
 
+    if (gyroReady)
+    {
+        // every move measures from zero, the straight PID locks onto this heading
+        AppMPU6050.resetYaw();
+        if (!isTurn)
+        {
+            motionControl.UpdateTargetYAW();
+        }
+    }
     motionControl.SmartRobotCarMotionControl(direction, speed);
+    motionDirection = direction;
+    motionSpeed = speed;
     motionActive = true;
     motionIsPlanStep = isPlanStep;
     motionIsTurn = isTurn;
@@ -370,6 +399,11 @@ void ApplicationFunctionSet::checkSerial()
     if (motionActive)
     {
         gyroTick();
+        if (gyroReady && !motionIsTurn)
+        {
+            // keeps the heading PID running, it limits itself to every 10 ms
+            motionControl.SmartRobotCarMotionControl(motionDirection, motionSpeed);
+        }
         bool done = false;
         if (turnTracking && motionBounded && turnAccumDeg >= (float) motionAmount - TURN_COAST_DEG)
         {
