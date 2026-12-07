@@ -71,12 +71,14 @@ void ApplicationFunctionSet::init(unsigned long baudRate) {
 }
 // ---- settings, tune on the floor ----
 // drive and turn motor speed
-const uint8_t DRIVE_SPEED = 140;
-const uint8_t TURN_SPEED = 150;
-// run time in milliseconds per cm driven
-const unsigned long MS_PER_CM = 40;
-// run time in milliseconds per degree turned
-const unsigned long MS_PER_DEGREE = 14;
+// halved from 140 / 150 for slower, steadier moves. Too low and the motors stall on carpet,
+// the straight PID also never drives a side below 60 PWM
+const uint8_t DRIVE_SPEED = 70;
+const uint8_t TURN_SPEED = 75;
+// run time in milliseconds per cm driven (doubled with the halved speed, retune on the floor)
+const unsigned long MS_PER_CM = 80;
+// run time in milliseconds per degree turned (doubled too, with the gyro this is only the time cap)
+const unsigned long MS_PER_DEGREE = 28;
 const unsigned long MAX_RUN_MS = 5000;
 const unsigned long LOAD_TIMEOUT_MS = 200;
 const uint8_t MAX_STEPS = 8;

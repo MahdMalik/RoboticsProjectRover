@@ -39,12 +39,12 @@ bool IMU::init(void)
 void IMU::calibration(void)
 {
   // Average many spaced samples while the car sits still / 小车静止时取多次间隔采样求平均
-  const unsigned short times = 500;
+  const unsigned short times = 400;
   long sum = 0;
   for (unsigned short i = 0; i < times; i++)
   {
     sum += accelgyro.getRotationZ();
-    delay(2);
+    delay(1);
   }
   gzo = (float)sum / times; //Calculate gyroscope offset / 计算陀螺仪偏移
   resetYaw();
