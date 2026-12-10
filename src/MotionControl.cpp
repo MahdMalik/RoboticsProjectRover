@@ -163,8 +163,8 @@ void MotionControl::SmartRobotCarLinearMotionControl(CarDirection direction,CarD
         int speedR = (int)(speed - LinerMovePID_output);
 
         // Constrain PWM values to valid range / 将 PWM 值限制在有效范围内
-        speedL = constrain(speedL, 60, 255);
-        speedR = constrain(speedR, 60, 255);
+        speedL = constrain(speedL, LinearMinPwm, 255);
+        speedR = constrain(speedR, LinearMinPwm, 255);
 
         // Apply motor control / 应用电机控制
         // Fixed: Correctly map speedR to Right Motor and speedL to Left Motor / 修正：正确将 speedR 映射到右电机，speedL 映射到左电机

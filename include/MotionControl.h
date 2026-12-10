@@ -48,6 +48,8 @@ public:
     void UpdateTargetYAW();
 
     uint16_t TrackingDetection_THRESHOLD = 400;      // Black/White line threshold / 黑白线阈值
+    // straight PID: lowest PWM it gives either side (set per move, see ApplicationFunctionSet)
+    uint8_t LinearMinPwm = 60;
 
 private:
     // Hardware device references / 硬件设备引用

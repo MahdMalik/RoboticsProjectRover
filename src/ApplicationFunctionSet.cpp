@@ -87,6 +87,41 @@ const float TURN_COAST_DEG = 2.0;
 // real angle on the floor, then new scale = old scale * real angle / TURN_MEASURED value
 const float GYRO_TURN_SCALE = 1.0;
 
+// ---- floor adaptive speed ----
+// The same PWM turns fast on hardwood and crawls on carpet (and slows as the battery drains).
+// Turns are closed loop on the gyro: the turn PWM is nudged every TURN_RATE_PERIOD_MS until the
+// car turns at TURN_RATE_DPS. The PWM it settles on is remembered for the next turn, so it is
+// also a measure of how "grippy" the floor is: straight drives scale DRIVE_SPEED by
+// turnPwm / TURN_SPEED, so a floor that needs more turn power also gets more drive power.
+// TURN_RATE_DPS matches MS_PER_DEGREE (1000 / 28 = ~36 deg/s), the rate TURN_SPEED gave on the
+// low pile carpet these were tuned on, so on that carpet nothing changes. On hardwood the same
+// target means roughly half the old speed. Everything else (MS_PER_CM, MS_PER_DEGREE) assumes
+// this carpet speed, so matching it on every floor also keeps the distances right.
+// (Why not the accelerometer: at constant speed it reads zero, so speed would have to come from
+// integrating it, and vibration + tilt make that drift by more than the ~12 cm/s it drives at.)
+// Slower everywhere: lower TURN_RATE_DPS (drives follow it, see driveSpeedForFloor).
+const bool ADAPT_SPEED_TO_FLOOR = true;
+const float TURN_RATE_DPS = 35.0;
+// PWM change per second, per deg/s of turn rate error (integral control, smooth on purpose)
+const float TURN_RATE_GAIN = 1.5;
+const unsigned long TURN_RATE_PERIOD_MS = 20;
+// motors are still spinning up, the rate is meaningless and would wind the PWM up
+const unsigned long TURN_SPINUP_MS = 200;
+// low floors so hardwood can really go slow. The motors can't START at these (static friction),
+// that's what the kick below is for; once rolling they keep going at lower PWM
+const float TURN_PWM_MIN = 35;
+const float TURN_PWM_MAX = 170;
+const float DRIVE_PWM_MIN = 40;
+const float DRIVE_PWM_MAX = 160;
+// every move starts with KICK_MS at least KICK_PWM to break static friction, then drops to the
+// floor's speed. Without it a slow hardwood speed could leave the car humming in place
+const uint8_t KICK_PWM = 85;
+const unsigned long KICK_MS = 120;
+// the straight PID may push one side this far below the base speed to hold the heading
+// (70 base -> 60, same as the old fixed 60 floor), never below LINEAR_PWM_FLOOR
+const uint8_t LINEAR_PID_ROOM = 10;
+const uint8_t LINEAR_PWM_FLOOR = 30;
+
 const uint8_t FAIL_BAD_BATCH = 1;
 const uint8_t FAIL_LOAD_TIMEOUT = 2;
 const uint8_t FAIL_SAFETY_STOP = 3;
@@ -148,6 +183,79 @@ static unsigned long motionEndMs = 0;
 static bool partialOpen = false;
 static unsigned long partialSinceMs = 0;
 
+// ---- floor adaptive speed state ----
+// learned turn PWM, carried from turn to turn (starts at the hand tuned carpet value)
+static float turnPwm = TURN_SPEED;
+static unsigned long motionStartMs = 0;
+static unsigned long rateLastMs = 0;
+static float rateLastDeg = 0;
+// start of move kick (see KICK_PWM): true while it runs, cruiseSpeed is the speed after it
+static bool kicking = false;
+static uint8_t cruiseSpeed = 0;
+
+static uint8_t driveSpeedForFloor()
+{
+    if (!ADAPT_SPEED_TO_FLOOR || !gyroReady)
+    {
+        return DRIVE_SPEED;
+    }
+    float speed = DRIVE_SPEED * turnPwm / TURN_SPEED;
+    return (uint8_t) constrain(speed, DRIVE_PWM_MIN, DRIVE_PWM_MAX);
+}
+
+static uint8_t turnSpeedForFloor()
+{
+    if (!ADAPT_SPEED_TO_FLOOR || !gyroReady)
+    {
+        return TURN_SPEED;
+    }
+    return (uint8_t) turnPwm;
+}
+
+// ends the start of move kick: drop from KICK_PWM to the floor's speed
+static void kickTick()
+{
+    if (!kicking || millis() - motionStartMs < KICK_MS)
+    {
+        return;
+    }
+    kicking = false;
+    motionSpeed = motionIsTurn ? turnSpeedForFloor() : cruiseSpeed;
+    // the straight PID re-applies motionSpeed itself every 10 ms, turns need it sent once
+    motionControl.SmartRobotCarMotionControl(motionDirection, motionSpeed);
+}
+
+// during a gyro tracked turn: measure the turn rate and nudge the PWM toward TURN_RATE_DPS
+static void turnSpeedTick()
+{
+    if (!ADAPT_SPEED_TO_FLOOR || !turnTracking)
+    {
+        return;
+    }
+    unsigned long now = millis();
+    if (now - rateLastMs < TURN_RATE_PERIOD_MS)
+    {
+        return;
+    }
+    float dt = (now - rateLastMs) / 1000.0;
+    // rate from the integrated angle, much smoother than one raw gyro sample
+    float rate = (turnAccumDeg - rateLastDeg) / dt;
+    rateLastMs = now;
+    rateLastDeg = turnAccumDeg;
+    if (now - motionStartMs < TURN_SPINUP_MS)
+    {
+        return;
+    }
+    turnPwm += TURN_RATE_GAIN * (TURN_RATE_DPS - rate) * dt;
+    turnPwm = constrain(turnPwm, TURN_PWM_MIN, TURN_PWM_MAX);
+    uint8_t speed = (uint8_t) turnPwm;
+    if (speed != motionSpeed)
+    {
+        motionSpeed = speed;
+        motionControl.SmartRobotCarMotionControl(motionDirection, motionSpeed);
+    }
+}
+
 static void stopMotors()
 {
     motionControl.SmartRobotCarMotionControl(CarDirection::Stop, 0);
@@ -193,7 +301,7 @@ static bool isMoveCommand(uint8_t command)
 static void beginMove(uint8_t command, uint8_t amount, bool isPlanStep)
 {
     CarDirection direction = CarDirection::Forward;
-    uint8_t speed = DRIVE_SPEED;
+    uint8_t speed = driveSpeedForFloor();
     unsigned long msPerUnit = MS_PER_CM;
     bool isTurn = false;
 
@@ -204,14 +312,14 @@ static void beginMove(uint8_t command, uint8_t amount, bool isPlanStep)
     else if (command == (uint8_t) ReceivedPacketType::TURN_LEFT)
     {
         direction = CarDirection::Left;
-        speed = TURN_SPEED;
+        speed = turnSpeedForFloor();
         msPerUnit = MS_PER_DEGREE;
         isTurn = true;
     }
     else if (command == (uint8_t) ReceivedPacketType::TURN_RIGHT)
     {
         direction = CarDirection::Right;
-        speed = TURN_SPEED;
+        speed = turnSpeedForFloor();
         msPerUnit = MS_PER_DEGREE;
         isTurn = true;
     }
@@ -224,6 +332,14 @@ static void beginMove(uint8_t command, uint8_t amount, bool isPlanStep)
         {
             motionControl.UpdateTargetYAW();
         }
+    }
+    // the straight PID's lowest PWM for one side follows the base speed (70 -> 60 as before)
+    motionControl.LinearMinPwm = speed > LINEAR_PWM_FLOOR + LINEAR_PID_ROOM ? speed - LINEAR_PID_ROOM : LINEAR_PWM_FLOOR;
+    cruiseSpeed = speed;
+    kicking = ADAPT_SPEED_TO_FLOOR && speed < KICK_PWM;
+    if (kicking)
+    {
+        speed = KICK_PWM;
     }
     motionControl.SmartRobotCarMotionControl(direction, speed);
     motionDirection = direction;
@@ -240,6 +356,9 @@ static void beginMove(uint8_t command, uint8_t amount, bool isPlanStep)
         turnAccumDeg = 0;
         turnTracking = true;
     }
+    motionStartMs = millis();
+    rateLastMs = motionStartMs;
+    rateLastDeg = 0;
 
     if (amount == 0)
     {
@@ -401,6 +520,8 @@ void ApplicationFunctionSet::checkSerial()
     if (motionActive)
     {
         gyroTick();
+        kickTick();
+        turnSpeedTick();
         if (gyroReady && !motionIsTurn)
         {
             // keeps the heading PID running, it limits itself to every 10 ms
@@ -449,6 +570,16 @@ void ApplicationFunctionSet::checkSerial()
             if (!amountIsValid(type, param, true))
             {
                 serial.SendData(SentPacketType::ACTION_FAILED, FAIL_BAD_BATCH);
+                break;
+            }
+            // keep-alive: the same run-until-STOP move again while it's running just pushes the
+            // safety stop back. No restart, so no kick, no heading reset, no stutter. The Jetson
+            // sends this about once a second while it steers by camera (approach.py), so if it
+            // crashes or the cable drops, the car still stops within MAX_RUN_MS.
+            if (param == 0 && motionActive && !motionBounded && !motionIsPlanStep && motionCommand == type)
+            {
+                motionEndMs = millis() + MAX_RUN_MS;
+                serial.SendData(SentPacketType::ACTION_SUCCESS, type);
                 break;
             }
             currentState = State::DoNothing;
